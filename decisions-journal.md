@@ -5172,3 +5172,130 @@ the real constraint, but it is an estimate.
 `node scripts/budget-restore-true-half.mjs --apply`. Display was checked and is correct, it was
 $200/day on 10-23 and is $200/day now. See [[budget-headroom-is-22x]] and
 [[budget-cap-declined-2026-08-28]].
+
+## 2026-12-18: Our own tables hold one ad product, so every ROAS drawn from them is partial
+
+**Context.** The morning review read 1.58x for December from `ad_day_observation` and `kw_day`, the
+best stretch of the year, and I reported the settled Dec 1-4 window as 2.11x, "past break-even for
+the first time". The all-products audit finished afterwards and contradicted it.
+
+**Options.** (a) Let the Sponsored Products figure stand as the month's verdict, since it is the
+product that matters most. (b) Re-state the month across every ad product and correct the published
+number.
+
+**Decision.** (b). December is 1.45x, not 1.58x, and the settled window is 1.83x, not 2.11x, so the
+month is below the 1.92x break-even in both countries.
+
+**Reasoning.** `select ad_product, count(*) from kw_day group by 1` returns a single row,
+`SPONSORED_PRODUCTS`, and so does `ad_day_observation`. Brands spent $98.35 for 7 orders and Display
+$7.04 for none, neither of which appears in either table. A number computed from those tables is
+therefore an ad-product slice presented as an account total, which is the same class of error as
+quoting a month total with two days missing.
+
+**Industry source.** A metric is only as wide as its source table. Partitioned fact tables are
+expected to be queried with the partition key in hand; omitting it silently narrows the answer rather
+than failing, which is why warehouse conventions put the grain in the view name.
+
+**Trade-offs.** The genuinely good news survives and should not be buried by the correction:
+Sponsored Products ran 1.58x against November's 0.97x with CPC falling $0.90 to $0.70 and conversion
+rising 6.6% to 7.6%, unaided. The correction changes the verdict on the month, not the direction of
+the engine.
+
+**Status.** Corrected in the 12-18 summary. The reporting scripts still read the narrow tables; a
+guard that prints the ad products covered beside any total is not built. See
+[[tacos-not-acos]] and [[judge-only-settled-spend]].
+
+## 2026-12-19: The non-converters were 14% of the waste, and a third of them were earners
+
+**Context.** William asked to cut keywords performing poorly after a weak seven days. The obvious
+reading is "cut everything with no orders in the last 7 days".
+
+**Options.** (a) Cut all 20 no-order targets from the last seven days. (b) Judge each one on its
+settled and lifetime record first, then apply the stated rule, $4+ spend and under 1.5x.
+
+**Decision.** (b). Twelve targets were cut in US search, eight in Brands, two in Canada, and eight of
+the twenty "non-converters" were spared because they are lifetime earners.
+
+**Reasoning.** The 20 no-order targets cost $31.85 across the week, about $4.55/day, while $187.50 of
+the $235.67 sat in targets that convert but not enough. Of the 20, eight run at 1.92x or better over
+their lifetime, one of them at 4.96x on $0.18 of the week's spend, and nine have taken under ten
+clicks in their entire existence. Only three had enough history to convict. The seven-day window also
+sits wholly inside the 14-day attribution window, so "no order" there is partly just "not reported
+yet".
+
+**Industry source.** This is the classic low-exposure false negative. A conversion test needs enough
+trials before absence of conversion is evidence; sequential testing frameworks exist precisely
+because stopping on an early zero is the dominant failure mode.
+
+**Trade-offs.** Applying the rule literally leaves $190.01 per 30 days in targets between 1.5x and
+1.92x untouched, which is more than the entire kill list saved. That is William's threshold and
+widening it is not mine to do, so those were listed and left. The total cut is about $7.85/day of US
+spend against three orders a month of sales.
+
+**Status.** Applied, 22 of 22 read back as paused from the API. Cut by hand rather than by the
+engine, so none are in `kw_kill_ledger`. See [[dead-stays-dead]],
+[[kill-judges-blind-in-attribution-window]] and [[kill-rule-eats-the-shortlist]].
+
+## 2026-12-19: 18-digit Brands ids are corrupted by JSON.parse, and my check for it was broken too
+
+**Context.** The Brands cut list came out of a keyword report whose `keywordId` values are 18 digits.
+The write path needed those ids.
+
+**Options.** (a) Write using the ids as parsed. (b) Re-read every id from raw response text and match
+on (text, matchType, campaign) before writing anything.
+
+**Decision.** (b), and it was necessary: six of the eight ids were wrong.
+
+**Reasoning.** `Number.MAX_SAFE_INTEGER` is 16 digits, so an 18-digit id loses its tail through
+`JSON.parse`. The report produced `144183578136235260`; the real id is `144183578136235262`. The tell
+is a trailing zero. Worse, the check I wrote to detect this printed "ids changed by JSON.parse: 0 of
+670" because its reconstruction of the concatenated pages silently produced nothing to compare. A
+verification that cannot fail is not a verification.
+
+**Industry source.** IEEE 754 doubles cannot represent integers above 2^53 exactly, which is why
+every large-id API documents string serialisation and why Twitter shipped `id_str` beside `id` in
+2011 for exactly this.
+
+**Trade-offs.** Raw-text parsing is fragile in its own way. The first attempt paired each id with the
+*next* record's `state` because `state` precedes `targetId` in the response, which shifted every state
+by one row. Extracting fields only from within a single object's own substring fixes it, but the real
+answer is that these responses should be parsed with a bigint-aware reviver.
+
+**Status.** Applied correctly after the fix. The write also needed the recorded recipe,
+`Content-Type: application/json` with `Accept: application/vnd.sbkeywordresponse.v3+json`, a bare
+array, `adGroupId` on every item, and an ENABLED campaign; three attempts 415'd before that. See
+[[sd-big-id-precision]], [[sb-keyword-write-recipe]] and [[sb-keywords-read-headers]].
+
+## 2026-12-29: The stall began on Christmas Eve, five days after the cuts
+
+**Context.** William reported that sales had really stalled and asked whether more keywords should
+come off. Twenty-two targets had been paused on 19 December, so the first duty was to test whether my
+own cuts caused it.
+
+**Options.** (a) Read the ad tables, which show orders per day falling from 3.29 to 1.80. (b) Use
+shipment notifications, which are independent of ad attribution and of our tables, and date the
+change precisely.
+
+**Decision.** (b) as the primary test, because (a) cannot separate a real fall from an unsettled
+attribution window.
+
+**Reasoning.** Shipments ran 4.36/day over Dec 5-18, **4.60/day over Dec 19-23 after the cuts**, and
+2.17/day over Dec 24-29. The rate rose slightly in the five days following the pauses and fell only
+from Christmas Eve, with Christmas Day shipping nothing. Within the ad data, CTR rose 1.34% to 1.38%,
+CPC fell $0.68 to $0.63 and ROAS rose 1.32x to 1.36x while conversion fell 6.6% to 5.0%. Orders fell
+further than traffic, which is demand, not targeting. Every day from 15 December is still inside the
+attribution window, so the post-cut figures are a floor.
+
+**Industry source.** Seasonal gift demand collapses at the shipping cutoff rather than at the
+holiday, and post-holiday troughs are the best-documented pattern in retail calendars. Attributing a
+seasonal trough to a concurrent change is a textbook history effect, which is why a control series
+outside the instrument is worth more than the instrument's own numbers.
+
+**Trade-offs.** Shipment notices count notifications, not units, so the rate is a proxy. It is a
+proxy with no dependence on attribution or on our pipeline, which is exactly why it settles this.
+
+**Status.** Cuts cleared. Two targets now meet the stated rule, `loose-match` at 1.14x lifetime after
+spending $41.14 for two orders since the 19th, and `asin="B0C7K7B7QJ"`, together about $4.93/day.
+Proposed, not applied. `asin="B0FFV932ZL"` sits at 1.52x, two hundredths above the bar, and is 51% of
+spend since the cuts; if it slips the rule will take the account's biggest earner. See
+[[spend-settles-a-day-late]] and [[browse-sunday-buy-saturday]].
